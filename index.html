@@ -499,6 +499,19 @@ table.pl th.l,table.pl td.l{border-right-width:1px}
 .steps{margin:6px 0 0;padding-left:0;list-style:none;counter-reset:st}
 .steps li{counter-increment:st;position:relative;padding:6px 0 6px 38px;font-size:15px;line-height:1.35}
 .steps li::before{content:counter(st);position:absolute;left:0;top:4px;width:26px;height:26px;border-radius:50%;background:var(--grass);color:#fff;font-weight:900;font-size:14px;display:grid;place-items:center}
+.champ{position:relative;overflow:hidden;border-radius:22px;padding:22px 18px 18px;text-align:center;color:#fff;background:radial-gradient(120% 90% at 50% 0%,#2E6B3F 0%,#0E2A1A 55%,#07160D 100%);box-shadow:0 10px 30px rgba(7,22,13,.35)}
+.champ::before{content:"";position:absolute;inset:0;background:repeating-conic-gradient(from 0deg at 50% 22%,rgba(245,197,66,.10) 0 8deg,transparent 8deg 16deg);pointer-events:none}
+.champ>*{position:relative}
+.champ.slim{padding:16px}
+.champ-cup{font-size:64px;line-height:1;margin-bottom:6px;filter:drop-shadow(0 6px 14px rgba(245,197,66,.45));animation:cupIn .7s cubic-bezier(.2,1.4,.4,1) both}
+.champ-eyebrow{font-size:12px;font-weight:900;letter-spacing:.18em;text-transform:uppercase;color:#F5C542}
+.champ-title{font-family:"Big Shoulders Display",sans-serif;font-weight:900;font-size:52px;line-height:1;margin-top:4px;color:#F5C542;text-transform:uppercase}
+.champ-sub{font-size:14px;opacity:.85;margin-top:8px}
+.btn.gold-btn{background:#F5C542;color:#2B1E00;box-shadow:0 3px 0 #B88A12}
+.btn.ghost-light{background:rgba(255,255,255,.12);color:#fff;box-shadow:none}
+.pill.gold{background:#FFF1C7;color:#6B4A00}
+@keyframes cupIn{from{transform:scale(.4) rotate(-12deg);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.champ-cup{animation:none}}
 </style>
 </head>
 <body>
@@ -1140,6 +1153,131 @@ function logout(){
   if (S.me && !S.me.user.has_pin && !logout.ok){ logout.ok = true; return confirmSheet('¿Salir sin crear tu usuario?', 'Entraste con un toque y todavía no tenés apodo y PIN. Si salís, para volver a entrar el DT te va a tener que liberar tu nombre. Mejor creá tu usuario primero.', 'Salir igual', logout); }
   LS.del('casaca_token'); LS.set('casaca_salio', '1'); location.replace(location.pathname); }
 
+/* ============ Campeones ============ */
+// Primeros, sin partidos por jugar y sin que nadie pueda alcanzarnos.
+function lgChampion(){
+  const L = LG(); if (!L || !L.standings || !L.standings.length) return null;
+  const top = L.standings[0]; if (!isUs(top.id)) return null;
+  const left = (st) => Math.max(0, L.matches.filter(m => m.home_id === st.id || m.away_id === st.id).length - st.pj);
+  if (left(top)) return null;
+  if (L.standings.slice(1).some(o => o.pts + 3 * left(o) >= top.pts)) return null;
+  return top;
+}
+const champName = () => (LG().torneo_name || 'el torneo');
+function champStats(){
+  const L = LG(), me = L.team_ext_id, views = lgPlayed(me).map(m => lgView(m, me));
+  const sq = lgSquad(me), nameOf = (p) => { const m = p.id != null && (activeMembers().find(x => x.ext_player_id === p.id) || S.T.members.find(x => x.ext_player_id === p.id)); return m ? m.name : shortName(p.n); };
+  const scorers = sq.filter(p => p.g).sort((a, b) => b.g - a.g || a.pj - b.pj).map(p => ({ ...p, name: nameOf(p) }));
+  const figs = sq.filter(p => p.fig).sort((a, b) => b.fig - a.fig).map(p => ({ ...p, name: nameOf(p) }));
+  const iron = sq.slice().sort((a, b) => b.pj - a.pj).map(p => ({ ...p, name: nameOf(p) }));
+  let streak = 0, best = 0; views.forEach(v => { streak = lgRes(v) === 'G' ? streak + 1 : 0; best = Math.max(best, streak); });
+  const big = views.slice().sort((a, b) => (b.gf - b.gc) - (a.gf - a.gc) || b.gf - a.gf)[0];
+  const rated = players().map(m => ({ m, a: agg(m.id) })).filter(o => o.a.rated >= 3).sort((x, y) => y.a.avg - x.a.avg)[0];
+  return { views, scorers, figs, iron, streak: best, big, clean: views.filter(v => v.gc === 0).length, rated, squad: sq.map(nameOf) };
+}
+function champHeroHTML(top){
+  return `<div class="champ section"><div class="champ-cup">🏆</div>
+    <div class="champ-eyebrow">${esc(champName())}</div>
+    <div class="champ-title">¡Campeones!</div>
+    <div class="champ-sub">${esc(S.T.team.name)} · ${top.pts} pts · ${top.pg}G ${top.pe}E ${top.pp}P · ${top.gf} goles a favor</div>
+    <div class="grid2" style="margin-top:14px"><button class="btn gold-btn" id="ch-open" style="width:100%">Ver la campaña</button><button class="btn ghost-light" id="ch-share" style="width:100%">Compartir</button></div></div>`;
+}
+function bindChamp(root){
+  const o = $('#ch-open', root); if (o) o.onclick = champSheet;
+  const sh = $('#ch-share', root); if (sh) sh.onclick = async () => { sh.disabled = true; try { await shareChampion(); } catch(e){ toast('No se pudo armar la imagen'); } sh.disabled = false; };
+}
+function champText(){
+  const top = lgChampion(), c = champStats(), t = S.T.team;
+  return [`🏆 *¡${t.name.toUpperCase()} CAMPEÓN!* 🏆`, `${champName()}`, '',
+    `📊 ${top.pts} puntos · ${plural(top.pg, 'ganado', 'ganados')}, ${plural(top.pe, 'empatado', 'empatados')}, ${plural(top.pp, 'perdido', 'perdidos')}`,
+    `⚽ ${top.gf} goles a favor, ${top.gc} en contra`,
+    c.scorers.length ? `🥇 Goleadores: ${c.scorers.slice(0, 3).map(p => `${p.name} ${p.g}`).join(', ')}` : '',
+    c.figs.length ? `⭐ Más veces figura: ${c.figs[0].name} (${c.figs[0].fig})` : '',
+    c.streak >= 3 ? `🔥 Racha de ${c.streak} triunfos seguidos` : '', '',
+    `Gracias a todos los que jugaron: ${c.squad.join(', ')}. 💪`, '', inviteLink(t.code)].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n');
+}
+function champSheet(){
+  const top = lgChampion(); if (!top) return;
+  const L = LG(), c = champStats(), cls = (v) => ({ G: 'r-hi', E: 'r-ok', P: 'r-lo' }[lgRes(v)]);
+  const row = (i, name, sub, val) => `<div class="lrow" style="padding:8px 12px"><span class="mini" style="width:22px;text-align:center">${i}</span><span class="t"><b>${esc(name)}</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="num" style="font-size:20px;font-weight:900">${val}</span></div>`;
+  const el = openSheet(`<div class="champ" style="margin:0"><div class="champ-cup">🏆</div><div class="champ-eyebrow">${esc(champName())}</div><div class="champ-title">La campaña</div>
+      <div class="champ-sub">${esc(S.T.team.name)}, campeón</div></div>
+    <div class="kpis section"><div><b>${top.pts}</b><span>Puntos</span></div><div><b style="font-size:21px;line-height:1.3">${top.pg}-${top.pe}-${top.pp}</b><span>G-E-P</span></div><div><b>${top.gf}</b><span>Goles</span></div><div><b>${top.dg > 0 ? '+' : ''}${top.dg}</b><span>Dif. gol</span></div></div>
+    <div class="card section"><h3>Récords</h3><div class="stack" style="margin-top:8px;gap:6px">
+      ${c.streak >= 2 ? `<div>🔥 <b>${c.streak} triunfos seguidos</b></div>` : ''}
+      ${c.big ? `<div>💥 Mayor goleada: <b>${c.big.gf}-${c.big.gc} a ${esc(c.big.opp)}</b></div>` : ''}
+      ${c.clean ? `<div>🧤 <b>${plural(c.clean, 'partido', 'partidos')}</b> con la valla invicta</div>` : ''}
+      ${c.rated ? `<div>📈 Mejor puntaje del DT: <b>${esc(c.rated.m.name)}</b> (${fmt1(c.rated.a.avg)} de promedio)</div>` : ''}</div></div>
+    ${c.scorers.length ? `<div class="section"><div class="section-title"><h2>Goleadores</h2></div><div class="list">${c.scorers.slice(0, 6).map((p, i) => row(i + 1, p.name, plural(p.pj, 'partido', 'partidos'), p.g)).join('')}</div></div>` : ''}
+    ${c.figs.length ? `<div class="section"><div class="section-title"><h2>Figuras del torneo</h2></div><div class="list">${c.figs.slice(0, 4).map((p, i) => row(i + 1, p.name, 'veces figura en la planilla', p.fig)).join('')}</div></div>` : ''}
+    ${c.iron.length ? `<div class="section"><div class="section-title"><h2>Los que más jugaron</h2></div><div class="list">${c.iron.slice(0, 5).map((p, i) => row(i + 1, p.name, '', `${p.pj}<span class="mini"> PJ</span>`)).join('')}</div></div>` : ''}
+    <div class="section"><div class="section-title"><h2>Partido a partido</h2></div><div class="list">${c.views.map(v => `<button class="lrow" data-lm="${v.m.id}" style="padding:8px 12px"><span class="t"><b>vs ${esc(v.opp)}</b><small>${esc(fechaLbl(v.m.fecha))}</small></span><span class="rate ${cls(v)}" style="font-size:17px">${v.gf}-${v.gc}</span></button>`).join('')}</div></div>
+    <div class="section"><div class="section-title"><h2>Tabla final</h2></div>
+      <div class="sheetwrap"><table class="pl tight"><thead><tr><th class="l">Equipo</th><th>Pts</th><th>PJ</th><th>DG</th></tr></thead><tbody>
+      ${L.standings.map(s2 => `<tr${isUs(s2.id) ? ' style="background:var(--gold-soft, #FFF4D6)"' : ''}><td class="l"><span class="mini" style="display:inline-block;width:20px">${s2.pos === 1 ? '🏆' : s2.pos}</span>${esc(s2.name)}</td><td><b>${s2.pts}</b></td><td>${s2.pj}</td><td>${s2.dg > 0 ? '+' : ''}${s2.dg}</td></tr>`).join('')}
+      </tbody></table></div></div>
+    <div class="card section"><b>El plantel campeón</b><p class="small" style="margin-top:6px;line-height:1.6">${c.squad.map(esc).join(' · ')}</p></div>
+    <button class="btn section" id="cs-img">📸 Compartir la imagen</button>
+    <button class="btn ghost" id="cs-txt" style="margin-top:8px;width:100%">📲 Mensaje para el grupo</button>`);
+  $$('[data-lm]', el).forEach(b => b.onclick = () => { closeSheet(); setTimeout(() => matchSummarySheet(b.dataset.lm), 80); });
+  $('#cs-img', el).onclick = async () => { const b = $('#cs-img', el); b.disabled = true; try { await shareChampion(); } catch(e){ toast('No se pudo armar la imagen'); } b.disabled = false; };
+  $('#cs-txt', el).onclick = () => { closeSheet(); setTimeout(() => groupMsgSheet('Mensaje de campeones', champText(), null, 'Para mandar al grupo y festejar.'), 80); };
+}
+async function shareChampion(){
+  const top = lgChampion(), L = LG(), c = champStats(), t = S.T.team; if (!top) return;
+  try { await document.fonts.ready; } catch(_){}
+  const W = 1080, H = 1350, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  const D = '"Big Shoulders Display", sans-serif', A = '"Archivo", sans-serif', GOLD = '#F5C542', INK = '#fff', MUTED = 'rgba(255,255,255,.7)';
+  const bg = g.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#0B2417'); bg.addColorStop(1, '#06140C'); g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  // rayos dorados
+  g.save(); g.translate(W/2, 250); for (let i = 0; i < 24; i++){ g.rotate(Math.PI / 12); g.fillStyle = i % 2 ? 'rgba(245,197,66,.07)' : 'rgba(245,197,66,.03)'; g.beginPath(); g.moveTo(0, 0); g.lineTo(-60, -900); g.lineTo(60, -900); g.closePath(); g.fill(); } g.restore();
+  // papelitos
+  const C = ['#F5C542', '#23A658', '#fff', '#E5484D', '#4CB3FF']; let seed = 7; const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
+  for (let i = 0; i < 90; i++){ g.save(); g.translate(rnd() * W, rnd() * 520); g.rotate(rnd() * 6.28); g.fillStyle = C[i % C.length]; g.globalAlpha = .8; g.fillRect(-7, -3, 14, 6); g.restore(); }
+  const txt = (s2, x, y, font, color = INK, align = 'center') => { g.font = font; g.fillStyle = color; g.textAlign = align; g.fillText(s2, x, y); };
+  txt('🏆', W/2, 225, `140px ${A}`);
+  txt(champName().toUpperCase(), W/2, 290, `800 32px ${A}`, GOLD);
+  txt('¡CAMPEONES!', W/2, 450, `900 150px ${D}`, GOLD);
+  txt(t.name.toUpperCase(), W/2, 530, `900 70px ${D}`);
+  txt(`${top.pts} pts · ${top.pg}G ${top.pe}E ${top.pp}P · ${top.gf} goles a favor, ${top.gc} en contra`, W/2, 590, `600 30px ${A}`, MUTED);
+  // tabla final (top 5) y goleadores
+  const box = (x, y, w, h) => { g.fillStyle = 'rgba(255,255,255,.07)'; g.beginPath(); g.roundRect(x, y, w, h, 24); g.fill(); };
+  const y0 = 650; box(60, y0, 470, 470); box(550, y0, 470, 470);
+  txt('TABLA FINAL', 90, y0 + 52, `800 24px ${A}`, MUTED, 'left'); txt('GOLEADORES', 580, y0 + 52, `800 24px ${A}`, MUTED, 'left');
+  L.standings.slice(0, 6).forEach((s2, i) => { const y = y0 + 110 + i * 60, us = isUs(s2.id);
+    if (us){ g.fillStyle = 'rgba(245,197,66,.18)'; g.beginPath(); g.roundRect(76, y - 40, 438, 54, 12); g.fill(); }
+    let nm = s2.name; g.font = `700 30px ${A}`; while (g.measureText(nm).width > 300 && nm.length > 3) nm = nm.slice(0, -1); if (nm !== s2.name) nm += '…';
+    txt(String(s2.pos), 100, y, `800 28px ${A}`, us ? GOLD : MUTED, 'left'); txt(nm, 140, y, `700 30px ${A}`, us ? GOLD : INK, 'left'); txt(String(s2.pts), 500, y, `900 36px ${D}`, us ? GOLD : INK, 'right'); });
+  c.scorers.slice(0, 6).forEach((p2, i) => { const y = y0 + 110 + i * 60; let nm = p2.name; g.font = `700 30px ${A}`; while (g.measureText(nm).width > 330 && nm.length > 3) nm = nm.slice(0, -1);
+    txt(nm, 580, y, `700 30px ${A}`, INK, 'left'); txt(String(p2.g), 990, y, `900 40px ${D}`, GOLD, 'right'); });
+  // plantel
+  g.font = `600 26px ${A}`; const words = c.squad, lines = []; let cur = '';
+  words.forEach(w2 => { const tryS = cur ? cur + ' · ' + w2 : w2; if (g.measureText(tryS).width > W - 140){ lines.push(cur); cur = w2; } else cur = tryS; }); if (cur) lines.push(cur);
+  txt('EL PLANTEL', W/2, 1180, `800 22px ${A}`, MUTED); lines.slice(0, 3).forEach((l, i) => txt(l, W/2, 1222 + i * 36, `600 26px ${A}`, INK));
+  txt('Armado en La Casaca', W/2, H - 22, `600 22px ${A}`, 'rgba(255,255,255,.45)');
+  const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+  const file = new File([blob], `campeones-${t.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`, { type: 'image/png' });
+  try { if (navigator.canShare && navigator.canShare({ files: [file] })){ await navigator.share({ files: [file], text: champText() }); return; } } catch(err){ if (err.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); toast('Imagen descargada. Mandala al grupo.');
+}
+// Papelitos la primera vez que se ve el título en este celu
+function confetti(){
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cv = document.createElement('canvas'), dpr = Math.min(2, devicePixelRatio || 1);
+  cv.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999';
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; document.body.appendChild(cv);
+  const g = cv.getContext('2d'); g.scale(dpr, dpr);
+  const C = ['#F5C542', '#23A658', '#ffffff', '#E5484D', '#4CB3FF'];
+  const ps = Array.from({ length: 140 }, () => ({ x: innerWidth / 2 + (Math.random() - .5) * 80, y: innerHeight * .35, vx: (Math.random() - .5) * 14, vy: -Math.random() * 14 - 4, r: Math.random() * 6.28, vr: (Math.random() - .5) * .3, c: C[Math.floor(Math.random() * C.length)], w: 6 + Math.random() * 6 }));
+  const t0 = performance.now();
+  const step = (t) => {
+    const k = (t - t0) / 1000; g.clearRect(0, 0, innerWidth, innerHeight);
+    ps.forEach(p2 => { p2.vy += .35; p2.vx *= .99; p2.x += p2.vx; p2.y += p2.vy; p2.r += p2.vr; g.save(); g.globalAlpha = Math.max(0, 1 - Math.max(0, k - 2.2)); g.translate(p2.x, p2.y); g.rotate(p2.r); g.fillStyle = p2.c; g.fillRect(-p2.w / 2, -3, p2.w, 6); g.restore(); });
+    if (k < 3.2) requestAnimationFrame(step); else cv.remove();
+  };
+  requestAnimationFrame(step);
+}
+
 /* ============ Inicio ============ */
 function rsvpButtons(x, mine){
   return `<div class="rsvp" data-match="${x.id}">
@@ -1271,7 +1409,10 @@ function renderInicio(){
   const last = playedMatches().slice(-1)[0];
   const cnt = nx && callupCounts(nx);
   const statusNote = m && m.status !== 'ok' ? `<div class="banner coral" style="margin-bottom:14px">${STATUS[m.status][0]} Figurás como <b>${STATUS[m.status][1].toLowerCase()}</b>${m.status_until ? ` hasta el ${fmtWhen(m.status_until + 'T12:00', false)}` : ''}. <button class="link" id="st-fix" style="margin-left:auto">Cambiar</button></div>` : '';
+  const champ = LG() && lgChampion(), lastLg = champ && lgPlayed(LG().team_ext_id).slice(-1)[0];
+  const showChamp = champ && lastLg && (!lastLg.day || Date.now() - new Date(lastLg.day + 'T12:00') < 45 * 864e5);
   $('#main').innerHTML = `
+    ${showChamp ? champHeroHTML(champ) : ''}
     ${pinnedCard()}
     ${statusNote}
     ${nx ? `<div class="hero">
@@ -1323,6 +1464,7 @@ function renderInicio(){
   $$('[data-fig]').forEach(b => b.onclick = async () => { const [mid, vid] = b.dataset.fig.split(':'); b.disabled = true; try { await rpc('fc_vote', { ...P(), p_match: mid, p_voted: vid }); vibrate(15); toast(`Votaste a ${member(vid).name} ⭐`); await refresh(); } catch(e){ toast(e.message); b.disabled = false; } });
   bindTrainCards($('#main'));
   bindPinned($('#main'));
+  if (showChamp){ bindChamp($('#main')); const k = 'casaca_champ_' + (LG().torneo_id || champName()); if (!LS.get(k)){ LS.set(k, '1'); setTimeout(confetti, 250); } }
   bindFueguitos($('#main'));
   const gt = $('#go-tr'); if (gt) gt.onclick = () => { S.tab = 'entrenos'; render(); scrollTo(0,0); };
   bindMatchCards($('#main'));
@@ -2928,6 +3070,7 @@ function playerSheet(id){
       <span class="pill ${m.status === 'ok' ? 'ok' : 'coral'}">${STATUS[m.status][0]} ${STATUS[m.status][1]}${m.status_until ? ` hasta ${fmtWhen(m.status_until + 'T12:00', false)}` : ''}</span>
       ${(m.positions || []).map(p => `<span class="pill">${POS_NAME[p] || p}</span>`).join('')}
       ${m.foot ? `<span class="pill">Pie ${{ der: 'derecho', izq: 'izquierdo', ambos: 'ambos' }[m.foot]}</span>` : ''}
+      ${m.ext_player_id && LG() && lgChampion() && lgSquad(LG().team_ext_id).some(p => p.id === m.ext_player_id) ? `<span class="pill gold">🏆 Campeón ${esc(champName())}</span>` : ''}
     </div>
     ${m.status_note ? `<p class="small muted" style="text-align:center;margin-top:6px">${esc(m.status_note)}</p>` : ''}
     ${autoNoteHTML(m)}
@@ -3180,11 +3323,12 @@ function tablaTorneo(box){
   box.innerHTML = `
     <div class="row between" style="margin-bottom:10px"><div><h2>${esc(L.torneo_name || 'Torneo')}</h2><p class="tiny muted">${L.last_sync ? `Actualizado ${fmtWhen(L.last_sync)}` : 'Todavía sin datos'} · ${esc(L.site)}</p></div>
       ${isAdmin() ? '<button class="btn ghost sm" id="lg-ref">↻ Actualizar</button>' : ''}</div>
+    ${lgChampion() ? `<div class="champ slim" style="margin-bottom:14px"><div class="row between" style="gap:10px"><div style="text-align:left"><div class="champ-eyebrow">${esc(champName())}</div><div class="champ-title" style="font-size:34px">Campeones</div></div><div class="champ-cup" style="font-size:44px;margin:0">🏆</div></div><button class="btn gold-btn" id="ch-open" style="width:100%;margin-top:10px">Ver la campaña</button></div>` : ''}
     ${me ? `<div class="kpis" style="margin-bottom:14px"><div><b>${me.pos}º</b><span>Posición</span></div><div><b>${me.pts}</b><span>Puntos</span></div><div><b style="font-size:21px;line-height:1.3">${me.pg}-${me.pe}-${me.pp}</b><span>G-E-P</span></div><div><b>${me.dg > 0 ? '+' : ''}${me.dg}</b><span>Dif. gol</span></div></div>` : ''}
     ${lgPendingHTML()}
     <div class="section-title"><h2>Posiciones</h2></div>
     <div class="sheetwrap"><table class="pl tight"><thead><tr><th class="l">Equipo</th><th>Pts</th><th>Últimas 5</th><th>PJ</th><th>G</th><th>E</th><th>P</th><th>GF</th><th>GC</th><th>DG</th></tr></thead><tbody>
-      ${L.standings.map(s => `<tr data-rv="${s.id}" style="cursor:pointer${isUs(s.id) ? ';background:var(--grass-soft)' : ''}"><td class="l${isUs(s.id) ? ' me' : ''}"${isUs(s.id) ? ' style="background:var(--grass-soft)"' : ''}><span class="mini" style="display:inline-block;width:20px">${s.pos}</span>${esc(s.name)}</td><td><b>${s.pts}</b></td><td style="text-align:left">${formDots(lgForm(s.id))}</td><td>${s.pj}</td><td>${s.pg}</td><td>${s.pe}</td><td>${s.pp}</td><td>${s.gf}</td><td>${s.gc}</td><td>${s.dg > 0 ? '+' : ''}${s.dg}</td></tr>`).join('')}
+      ${L.standings.map(s => `<tr data-rv="${s.id}" style="cursor:pointer${isUs(s.id) ? ';background:var(--grass-soft)' : ''}"><td class="l${isUs(s.id) ? ' me' : ''}"${isUs(s.id) ? ' style="background:var(--grass-soft)"' : ''}><span class="mini" style="display:inline-block;width:20px">${s.pos === 1 && lgChampion() ? '🏆' : s.pos}</span>${esc(s.name)}</td><td><b>${s.pts}</b></td><td style="text-align:left">${formDots(lgForm(s.id))}</td><td>${s.pj}</td><td>${s.pg}</td><td>${s.pe}</td><td>${s.pp}</td><td>${s.gf}</td><td>${s.gc}</td><td>${s.dg > 0 ? '+' : ''}${s.dg}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="section"><div class="section-title"><h2>Fecha a fecha</h2></div>
       <div class="chips scroll" style="margin-bottom:10px">${fechas.map(f => `<button class="chip ${f === S.lgFecha ? 'on' : ''}" data-fe="${esc(f)}">${esc((f || '').replace(/^FECHA\s*/i, 'F'))}</button>`).join('')}</div>
@@ -3211,6 +3355,7 @@ function tablaTorneo(box){
   };
   const s = $('#lg-set', box); if (s) s.onclick = leagueSetSheet;
   const k = $('#lg-link', box); if (k) k.onclick = linkPlayersSheet;
+  bindChamp(box);
 }
 /* ============ Rivales y resumen de cada fecha ============ */
 // Con la planilla oficial de cada partido salen el informe de cada rival y el resumen de cada fecha, listos para mandar al grupo.
@@ -3260,12 +3405,12 @@ function lgModel(matches, today){
     ids.forEach(i => { att[i] = na[i] / da[i]; def[i] = nd[i] / dd[i]; });
     const ma = ids.reduce((s, i) => s + att[i], 0) / ids.length; ids.forEach(i => { att[i] /= ma; def[i] *= ma; });
   }
-  // Elo con el margen de gol (como el de selecciones), en orden de fechas
+  // Ranking por resultados (ganar suma igual por 1 que por 5), en orden de fechas
   const elo = {}; ids.forEach(i => elo[i] = 1500);
   ms.slice().sort((x, y) => x.day.localeCompare(y.day)).forEach(m => {
     const h = m.home_id, a = m.away_id, e = 1 / (1 + Math.pow(10, (elo[a] - elo[h]) / 400));
     const s = m.gh > m.ga ? 1 : m.gh < m.ga ? 0 : .5, gd = Math.abs(m.gh - m.ga);
-    const k = 40 * (gd <= 1 ? 1 : gd === 2 ? 1.5 : (11 + gd) / 8);
+    const k = 40;
     elo[h] += k * (s - e); elo[a] -= k * (s - e);
   });
   return { att, def, mu, elo };
@@ -3281,7 +3426,8 @@ function lgPredict(M, us, them){
   // Elo: probabilidad de ganar contando el empate que da el modelo de goles
   const E = 1 / (1 + Math.pow(10, (M.elo[them] - M.elo[us]) / 400));
   const we = Math.max(.02, E - d / 2), le = Math.max(.02, 1 - E - d / 2), se = we + d + le;
-  const W = (w + we / se) / 2, D = (d + d / se) / 2, L = (l + le / se) / 2, T = W + D + L;
+  const RW = .65; // los resultados pesan más que los goles
+  const W = (1 - RW) * w + RW * we / se, D = (1 - RW) * d + RW * d / se, L = (1 - RW) * l + RW * le / se, T = W + D + L;
   top.sort((x, y) => y[2] - x[2]);
   return { a, b, w: W / T, d: D / T, l: L / T, top: top.slice(0, 3).map(([i, j, p]) => ({ s: `${i}-${j}`, p: p / s })) };
 }
@@ -3293,7 +3439,7 @@ function lgExpect(us, them){
   return lgPredict(S.lgM.M, us.id, them.id);
 }
 const odds = (x) => (1 / x).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const ODDS_NOTE = 'Calculado como en las casas de apuestas: ataque y defensa de cada equipo ajustados por la fuerza de los rivales que enfrentó (lo más reciente pesa más), combinado con un ranking por resultados. Cuotas justas, sin el margen de la casa.';
+const ODDS_NOTE = 'Calculado como en las casas de apuestas: pesan más los resultados de cada uno (ganados, empatados y perdidos, según contra quién), y también los goles a favor y en contra ajustados por la fuerza de los rivales. Lo más reciente cuenta más. Cuotas justas, sin el margen de la casa.';
 const lgLevel = (e) => e.w >= .5 ? ['✅', 'Accesible', 'ok'] : e.l >= .45 ? ['🔥', 'Bravo', 'coral'] : ['⚖️', 'Parejo', 'gold'];
 const pct = (x) => Math.round(x * 100) + '%';
 const lgPending = () => LG().matches.filter(m => m.status !== 'FINA' && (isUs(m.home_id) || isUs(m.away_id))).sort((a,b) => (a.n || 0) - (b.n || 0));
