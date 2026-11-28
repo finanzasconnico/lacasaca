@@ -1241,7 +1241,8 @@ function rivalPreviewHTML(nx){
     <div class="row" style="gap:12px;margin-top:8px;align-items:flex-start">${side(S.T.team.name, us, me)}<span class="mini" style="margin-top:4px">VS</span>${side(t.name, t, rid)}</div>
     ${e ? `<div style="display:flex;height:12px;border-radius:8px;overflow:hidden;margin:12px 0 6px"><span style="width:${pct(e.w)};background:var(--grass)"></span><span style="width:${pct(e.d)};background:var(--gold)"></span><span style="width:${pct(e.l)};background:var(--coral)"></span></div>
       <div class="row between small"><span>Ganar <b>${pct(e.w)}</b></span><span>Empate <b>${pct(e.d)}</b></span><span>Perder <b>${pct(e.l)}</b></span></div>
-      <p class="tiny muted" style="margin-top:4px">Resultado esperado ${fmt1(e.a)} a ${fmt1(e.b)}, según los goles de cada uno en el torneo.</p>` : ''}
+      <div class="row between small muted" style="margin-top:2px"><span>Cuota ${odds(e.w)}</span><span>${odds(e.d)}</span><span>${odds(e.l)}</span></div>
+      <p class="tiny muted" style="margin-top:4px">Resultado más probable: ${e.top[0].s}. ${ODDS_NOTE}</p>` : ''}
     ${reds.length ? `<div class="banner coral" style="margin-top:12px">🟥 <span><b>Chequeá que no jueguen:</b> ${reds.map(r => `${esc(r.n)} (${esc(r.why)})`).join(', ')}</span></div>` : ''}
     ${top || best ? `<div class="list" style="margin-top:10px">
       ${top ? `<div class="lrow" style="padding:8px 12px"><span style="font-size:20px">⚽</span><span class="t"><b>${esc(top.n)}</b><small>Su goleador${top.nro != null ? ' · #' + top.nro : ''} · ${plural(top.pj, 'partido', 'partidos')}</small></span><span class="num" style="font-size:20px;font-weight:900">${top.g}</span></div>` : ''}
@@ -3238,20 +3239,61 @@ function lgSquad(id){
   }));
   return Object.values(by);
 }
-// Partido esperado: el ataque de cada uno contra la defensa del otro, comparado con el promedio del torneo (Poisson).
-function lgExpect(us, them){
-  const st = LG().standings.filter(s => s.pj), tot = st.reduce((a, s) => a + s.pj, 0);
-  if (!us || !them || !us.pj || !them.pj || !tot) return null;
-  const avg = st.reduce((a, s) => a + s.gf, 0) / tot || 1;
-  // Con pocas fechas jugadas, cada promedio se tira un poco hacia el del torneo (como si hubiera 3 partidos promedio más).
-  const r = (g, pj) => (g + avg * 3) / (pj + 3);
-  const a = Math.max(.2, r(us.gf, us.pj) * r(them.gc, them.pj) / avg), b = Math.max(.2, r(them.gf, them.pj) * r(us.gc, us.pj) / avg);
-  const pois = (x, k) => { let p = Math.exp(-x); for (let i = 1; i <= k; i++) p *= x / i; return p; };
-  let w = 0, d = 0, l = 0;
-  for (let i = 0; i <= 12; i++) for (let j = 0; j <= 12; j++){ const p = pois(a, i) * pois(b, j); if (i > j) w += p; else if (i === j) d += p; else l += p; }
-  const s = w + d + l;
-  return { a, b, w: w / s, d: d / s, l: l / s };
+// Modelo tipo casa de apuestas: Dixon-Coles (fuerza de ataque y defensa ajustada por rival, con más peso a lo reciente)
+// + Elo por resultados (los puntos cuentan), mezclados. Devuelve goles esperados, 1X2 y cuotas justas.
+function lgModel(matches, today){
+  const ms = matches.filter(m => m.status === 'FINA' && m.gh != null && m.ga != null && m.day);
+  if (ms.length < 6) return null;
+  const t0 = today ? new Date(today) : new Date();
+  const HALF = 60; // días: un partido de hace 2 meses pesa la mitad
+  const wOf = (m) => Math.pow(.5, Math.max(0, (t0 - new Date(m.day + 'T12:00')) / 864e5) / HALF);
+  const ids = [...new Set(ms.flatMap(m => [m.home_id, m.away_id]))];
+  const att = {}, def = {}; ids.forEach(i => { att[i] = 1; def[i] = 1; });
+  let W = 0, G = 0; ms.forEach(m => { const w = wOf(m); W += 2 * w; G += w * (m.gh + m.ga); });
+  const mu = G / W, PRIOR = 2; // como 2 partidos "promedio" para cada equipo
+  for (let it = 0; it < 60; it++){
+    const na = {}, da = {}, nd = {}, dd = {};
+    ids.forEach(i => { na[i] = PRIOR * mu; da[i] = PRIOR * mu; nd[i] = PRIOR * mu; dd[i] = PRIOR * mu; });
+    ms.forEach(m => { const w = wOf(m), h = m.home_id, a = m.away_id;
+      na[h] += w * m.gh; da[h] += w * mu * def[a]; na[a] += w * m.ga; da[a] += w * mu * def[h];
+      nd[h] += w * m.ga; dd[h] += w * mu * att[a]; nd[a] += w * m.gh; dd[a] += w * mu * att[h]; });
+    ids.forEach(i => { att[i] = na[i] / da[i]; def[i] = nd[i] / dd[i]; });
+    const ma = ids.reduce((s, i) => s + att[i], 0) / ids.length; ids.forEach(i => { att[i] /= ma; def[i] *= ma; });
+  }
+  // Elo con el margen de gol (como el de selecciones), en orden de fechas
+  const elo = {}; ids.forEach(i => elo[i] = 1500);
+  ms.slice().sort((x, y) => x.day.localeCompare(y.day)).forEach(m => {
+    const h = m.home_id, a = m.away_id, e = 1 / (1 + Math.pow(10, (elo[a] - elo[h]) / 400));
+    const s = m.gh > m.ga ? 1 : m.gh < m.ga ? 0 : .5, gd = Math.abs(m.gh - m.ga);
+    const k = 40 * (gd <= 1 ? 1 : gd === 2 ? 1.5 : (11 + gd) / 8);
+    elo[h] += k * (s - e); elo[a] -= k * (s - e);
+  });
+  return { att, def, mu, elo };
 }
+function lgPredict(M, us, them){
+  if (!M || M.att[us] == null || M.att[them] == null) return null;
+  const a = Math.max(.2, M.mu * M.att[us] * M.def[them]), b = Math.max(.2, M.mu * M.att[them] * M.def[us]);
+  const RHO = -.1, tau = (i, j) => i === 0 && j === 0 ? 1 - a * b * RHO : i === 0 && j === 1 ? 1 + a * RHO : i === 1 && j === 0 ? 1 + b * RHO : i === 1 && j === 1 ? 1 - RHO : 1;
+  const pois = (x, k) => { let p = Math.exp(-x); for (let i = 1; i <= k; i++) p *= x / i; return p; };
+  let w = 0, d = 0, l = 0, top = [];
+  for (let i = 0; i <= 10; i++) for (let j = 0; j <= 10; j++){ const p = pois(a, i) * pois(b, j) * tau(i, j); top.push([i, j, p]); if (i > j) w += p; else if (i === j) d += p; else l += p; }
+  const s = w + d + l; w /= s; d /= s; l /= s;
+  // Elo: probabilidad de ganar contando el empate que da el modelo de goles
+  const E = 1 / (1 + Math.pow(10, (M.elo[them] - M.elo[us]) / 400));
+  const we = Math.max(.02, E - d / 2), le = Math.max(.02, 1 - E - d / 2), se = we + d + le;
+  const W = (w + we / se) / 2, D = (d + d / se) / 2, L = (l + le / se) / 2, T = W + D + L;
+  top.sort((x, y) => y[2] - x[2]);
+  return { a, b, w: W / T, d: D / T, l: L / T, top: top.slice(0, 3).map(([i, j, p]) => ({ s: `${i}-${j}`, p: p / s })) };
+}
+// Partido esperado como lo calculan las casas de apuestas (sin su margen). Se recalcula cuando cambian los partidos del torneo.
+function lgExpect(us, them){
+  if (!us || !them) return null;
+  const L = LG(), key = L.matches.filter(m => m.status === 'FINA').length + ':' + (L.last_sync || '');
+  if (!S.lgM || S.lgM.key !== key) S.lgM = { key, M: lgModel(L.matches) };
+  return lgPredict(S.lgM.M, us.id, them.id);
+}
+const odds = (x) => (1 / x).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const ODDS_NOTE = 'Calculado como en las casas de apuestas: ataque y defensa de cada equipo ajustados por la fuerza de los rivales que enfrentó (lo más reciente pesa más), combinado con un ranking por resultados. Cuotas justas, sin el margen de la casa.';
 const lgLevel = (e) => e.w >= .5 ? ['✅', 'Accesible', 'ok'] : e.l >= .45 ? ['🔥', 'Bravo', 'coral'] : ['⚖️', 'Parejo', 'gold'];
 const pct = (x) => Math.round(x * 100) + '%';
 const lgPending = () => LG().matches.filter(m => m.status !== 'FINA' && (isUs(m.home_id) || isUs(m.away_id))).sort((a,b) => (a.n || 0) - (b.n || 0));
@@ -3293,7 +3335,9 @@ function rivalSheet(id){
       <div class="row" style="margin:8px 0 6px;gap:8px;align-items:center"><b style="flex:1;min-width:0">${esc(name)}</b><span class="num" style="font-size:26px;font-weight:900;white-space:nowrap">${fmt1(e.a)} - ${fmt1(e.b)}</span><b style="flex:1;min-width:0;text-align:right">${esc(t.name)}</b></div>
       <div style="display:flex;height:12px;border-radius:8px;overflow:hidden;margin:6px 0"><span style="width:${pct(e.w)};background:var(--grass)"></span><span style="width:${pct(e.d)};background:var(--gold)"></span><span style="width:${pct(e.l)};background:var(--coral)"></span></div>
       <div class="row between small"><span>Ganar <b>${pct(e.w)}</b></span><span>Empate <b>${pct(e.d)}</b></span><span>Perder <b>${pct(e.l)}</b></span></div>
-      <p class="tiny muted" style="margin-top:8px">${lv[0]} ${lv[1]}. Sale de los goles a favor y en contra de cada uno en el torneo: es una estimación, no un resultado.</p></div>` : ''}
+      <div class="row between small muted" style="margin-top:2px"><span>Cuota ${odds(e.w)}</span><span>${odds(e.d)}</span><span>${odds(e.l)}</span></div>
+      <p class="small" style="margin-top:10px">Resultados más probables: ${e.top.map(t => `<b>${t.s}</b> (${pct(t.p)})`).join(' · ')}</p>
+      <p class="tiny muted" style="margin-top:8px">${lv[0]} ${lv[1]}. ${ODDS_NOTE} Es una estimación, no un resultado.</p></div>` : ''}
     ${scorers.length ? `<div class="section"><div class="section-title"><h2>⚽ Sus goleadores</h2></div><div class="list">${scorers.map(p => pl(p, p.g)).join('')}</div>
       ${t.gf && scorers.length ? `<p class="tiny muted" style="margin-top:6px">${scorers[0].g >= t.gf * .4 ? `Ojo con ${esc(shortName(scorers[0].n))}: hizo ${scorers[0].g} de los ${t.gf} goles del equipo.` : `Los goles están repartidos: ${plural(sq.filter(p => p.g).length, 'jugador', 'jugadores')} distintos hicieron goles.`}</p>` : ''}</div>` : ''}
     ${figs.length ? `<div class="section"><div class="section-title"><h2>⭐ Sus figuras</h2></div><div class="list">${figs.map(p => pl(p, p.fig)).join('')}</div></div>` : ''}
@@ -3347,7 +3391,7 @@ async function shareRival(id){
     y += r*2; }
   y += 50;
   if (e){
-    box(y, 300); title('Partido esperado', y + 56);
+    box(y, 340); title('Partido esperado', y + 56);
     txt(fit(name, 330, `800 34px ${A}`), P + 34, y + 140, `800 34px ${A}`);
     txt(fit(t.name, 330, `800 34px ${A}`), W - P - 34, y + 140, `800 34px ${A}`, INK, 'right');
     txt(`${fmt1(e.a)} - ${fmt1(e.b)}`, W/2, y + 150, `900 76px ${D}`, INK, 'center');
@@ -3357,7 +3401,10 @@ async function shareRival(id){
     txt(`Ganar ${pct(e.w)}`, bx, y + 262, `800 30px ${A}`, INK);
     txt(`Empate ${pct(e.d)}`, W/2, y + 262, `800 30px ${A}`, INK, 'center');
     txt(`Perder ${pct(e.l)}`, bx + bw, y + 262, `800 30px ${A}`, INK, 'right');
-    y += 330;
+    txt(`Cuota ${odds(e.w)}`, bx, y + 302, `600 26px ${A}`, MUTED);
+    txt(odds(e.d), W/2, y + 302, `600 26px ${A}`, MUTED, 'center');
+    txt(odds(e.l), bx + bw, y + 302, `600 26px ${A}`, MUTED, 'right');
+    y += 370;
   }
   if (out.length){
     const h = 90 + out.length * 50; g.fillStyle = 'rgba(229,72,77,.18)'; g.beginPath(); g.roundRect(P, y, W - P*2, h, 28); g.fill();
@@ -3414,7 +3461,7 @@ function rivalText(id){
     cd.length ? `🟨 Con tarjetas: ${cd.map(p => `${shortName(p.n)} (${[p.am ? p.am + ' am.' : '', p.az ? p.az + ' az.' : '', p.ro ? p.ro + ' roja' : ''].filter(Boolean).join(', ')})`).join(', ')}` : '',
     susp.length ? `🟥 Chequear que no jueguen: ${susp.map(s => `${shortName(s.n)} (${s.why})`).join(', ')}` : '',
     common.length ? `🆚 Rivales en común: ${common.map(v => `${v.opp} (nosotros ${ourBy[v.oppId].gf}-${ourBy[v.oppId].gc}, ellos ${v.gf}-${v.gc})`).join('; ')}` : '',
-    e ? `🔮 Partido esperado: ${S.T.team.name} ${fmt1(e.a)} - ${fmt1(e.b)} · ganar ${pct(e.w)}, empate ${pct(e.d)}, perder ${pct(e.l)}` : ''];
+    e ? `🔮 Partido esperado: ${S.T.team.name} ${fmt1(e.a)} - ${fmt1(e.b)} · ganar ${pct(e.w)} (cuota ${odds(e.w)}), empate ${pct(e.d)} (${odds(e.d)}), perder ${pct(e.l)} (${odds(e.l)})` : ''];
   return lines.filter(Boolean).join('\n');
 }
 
